@@ -1342,8 +1342,12 @@ function initListeners() {
   el('weatherFindBtn').addEventListener('click',()=>void searchWeatherPlaces());
   el('weatherSavePlaceBtn').addEventListener('click',()=>void saveWeatherPlace());
   el('weatherCityInput').addEventListener('keydown',(e)=>{if(e.key==='Enter'){e.preventDefault();void searchWeatherPlaces();}});
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshWeather();});
-  setInterval(()=>{if(!document.hidden)void refreshWeather();},60*1000);
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden){void refreshWeather();void refreshUnsplashDaily();showUnsplashRate();}
+  });
+  setInterval(()=>{
+    if(!document.hidden){void refreshWeather();void refreshUnsplashDaily();showUnsplashRate();}
+  },60*1000);
   el('colorSourceDefault').addEventListener('change',()=>void updateSettings('colorSource',el('colorSourceDefault').value));
   el('removeIconBtn').addEventListener('click',()=>{
     if(!editing || editing.type!=='site')return;
@@ -1512,15 +1516,22 @@ async function main() {
     weatherCache=stored.weatherCache;
     appearance=stored.appearance||{};settings={...settings,...stored.tabloSettings};
     if(settings.background==='plain')settings.background='colors';
-    const wallpaperState=await chrome.storage.local.get({unsplashAccessKey:'',unsplashWallpaper:null,unsplashRate:null});
+    const wallpaperState=await chrome.storage.local.get({
+      unsplashAccessKey:'',unsplashWallpaper:null,unsplashRate:null,unsplashHistory:[]
+    });
     unsplashKey=wallpaperState.unsplashAccessKey||'';
     unsplashWallpaper=wallpaperState.unsplashWallpaper;
     unsplashRate=wallpaperState.unsplashRate;
+    unsplashHistory=cleanUnsplashHistory(wallpaperState.unsplashHistory,unsplashWallpaper);
     showUnsplashRate();
     if(unsplashKey)el('unsplashKeyInput').placeholder='Ключ сохранён';
     applySettings();
     if(settings.background==='bing')void loadBingWallpaper();
-    else if(settings.background==='unsplash'&&unsplashWallpaper)displayWallpaper(unsplashWallpaper);
+    else if(settings.background==='unsplash'){
+      if(unsplashWallpaper)displayWallpaper(unsplashWallpaper);
+      el('unsplashStatus').textContent='Фото обновляется раз в день; вручную — кнопкой «Обновить фото».';
+      void refreshUnsplashDaily();
+    }
     void refreshWeather();
     rootId = await ensureRoot(); await refreshTree();
   }
