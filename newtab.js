@@ -525,23 +525,33 @@ async function refreshUnsplashDaily() {
   if(unsplashDay(unsplashWallpaper?.date)===unsplashDay())return;
   unsplashAutoBusy=true;
   try{
-    const data=await chrome.storage.local.get({unsplashLastAttemptAt:0,unsplashWallpaper:null});
-    if(settings.background!=='unsplash'||pendingBackground)return;
-    const other=data.unsplashWallpaper;
-    if(other?.source==='unsplash' && unsplashDay(other.date)===unsplashDay()){
-      // Another new tab may already have updated the wallpaper.
-      if(other.url!==unsplashWallpaper?.url){
-        await preloadWallpaper(other.url);
-        if(settings.background==='unsplash'){
-          unsplashWallpaper=other;displayWallpaper(other);
+    const checkAndRefresh=async()=>{
+      const data=await chrome.storage.local.get({unsplashLastAttemptAt:0,unsplashWallpaper:null});
+      if(settings.background!=='unsplash'||pendingBackground)return;
+      const other=data.unsplashWallpaper;
+      if(other?.source==='unsplash' && unsplashDay(other.date)===unsplashDay()){
+        // Another new tab may already have updated the wallpaper.
+        if(other.url!==unsplashWallpaper?.url){
+          await preloadWallpaper(other.url);
+          if(settings.background==='unsplash'){
+            unsplashWallpaper=other;displayWallpaper(other);
+          }
         }
+        return;
       }
-      return;
-    }
-    const lastAttempt=Number(data.unsplashLastAttemptAt)||0;
-    if(Date.now()-lastAttempt<UNSPLASH_AUTO_RETRY_MS)return;
-    await chrome.storage.local.set({unsplashLastAttemptAt:Date.now()});
-    await activateUnsplash(unsplashKey,{automatic:true});
+      const lastAttempt=Number(data.unsplashLastAttemptAt)||0;
+      if(Date.now()-lastAttempt<UNSPLASH_AUTO_RETRY_MS)return;
+      await chrome.storage.local.set({unsplashLastAttemptAt:Date.now()});
+      await activateUnsplash(unsplashKey,{automatic:true});
+    };
+    // Prevent multiple extension new tabs from fetching new photos in parallel.
+    // Web Locks are supported by modern Chromium; the storage throttle remains
+    // a fallback for browsers that do not expose this standard API.
+    if(globalThis.navigator?.locks?.request){
+      await navigator.locks.request('tablo-unsplash-daily',{ifAvailable:true},async lock=>{
+        if(lock)await checkAndRefresh();
+      });
+    }else await checkAndRefresh();
   }catch(error){
     el('unsplashStatus').textContent='Не удалось обновить фон: '+error.message;
   }finally{unsplashAutoBusy=false;}
