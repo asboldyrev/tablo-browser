@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Табло — визуальные закладки",
   "description": "Визуальные закладки с крупными плитками, папками, поиском, погодой и сменными фонами. Для браузеров на Chromium.",
-  "version": "0.6.9",
+  "version": "0.6.10",
   "permissions": [
     "bookmarks",
     "storage",
