@@ -473,7 +473,10 @@ async function activateUnsplash(key,{automatic=false}={}) {
     for(let i=0;i<UNSPLASH_MAX_PHOTO_ATTEMPTS;i++){
       if(serial!==unsplashRequestSerial ||
         (pendingBackground!=='unsplash'&&settings.background!=='unsplash'))return false;
-      if(unsplashRate && Number.isFinite(unsplashRate.remaining)&&unsplashRate.remaining<=0)
+      const rateCheckedAt=Number(unsplashRate?.checkedAt);
+      const quotaStillCurrent=rateCheckedAt>0 && Date.now()>=rateCheckedAt
+        && Date.now()-rateCheckedAt<60*60*1000;
+      if(quotaStillCurrent && Number.isFinite(unsplashRate.remaining)&&unsplashRate.remaining<=0)
         throw Error('Закончился часовой лимит Unsplash');
       const candidate=await fetchUnsplashPhoto(key);
       if(unsplashRecentlyShown(candidate,history))continue;
