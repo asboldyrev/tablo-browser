@@ -398,19 +398,21 @@ function unsplashIdentity(image) {
 function cleanUnsplashHistory(saved,currentlyDisplayed,now=Date.now()) {
   const entries=Array.isArray(saved)?saved.slice():[];
   if(currentlyDisplayed?.url){
-    const time=Date.parse(currentlyDisplayed.date||'');
-    entries.push({...unsplashIdentity(currentlyDisplayed),shownAt:Number.isFinite(time)?time:now});
+    // It is on screen now, even when first downloaded weeks ago.
+    entries.push({...unsplashIdentity(currentlyDisplayed),shownAt:now});
   }
   const cutoff=now-UNSPLASH_HISTORY_MS;
-  const result=[];
+  const byPhoto=new Map();
   for(const entry of entries){
     const shownAt=Number(entry?.shownAt);
     if(!Number.isFinite(shownAt)||shownAt<cutoff||shownAt>now+300000)continue;
     const {id,urlPath}=unsplashIdentity(entry);
     if(!id&&!urlPath)continue;
-    result.push({id,urlPath,shownAt});
+    const key=urlPath||'id:'+id;
+    const previous=byPhoto.get(key);
+    if(!previous||shownAt>=previous.shownAt)byPhoto.set(key,{id,urlPath,shownAt});
   }
-  return result;
+  return [...byPhoto.values()].sort((a,b)=>a.shownAt-b.shownAt);
 }
 function unsplashRecentlyShown(candidate,history) {
   const {id,urlPath}=unsplashIdentity(candidate);
@@ -518,8 +520,9 @@ async function activateUnsplash(key,{automatic=false}={}) {
 // Compare local calendar days, not UTC midnight. Keep the existing photo until
 // the next one has loaded; throttle automatic retry after connection failures.
 async function refreshUnsplashDaily() {
-  if(unsplashAutoBusy||!unsplashKey||pendingBackground||settings.background!=='unsplash')
-    return;
+  if(unsplashAutoBusy||!unsplashKey||pendingBackground||settings.background!=='unsplash'
+    ||el('unsplashVerifyBtn').disabled||el('unsplashRefreshBtn').disabled
+    ||el('unsplashKeyInput').value.trim())return;
   if(unsplashDay(unsplashWallpaper?.date)===unsplashDay())return;
   unsplashAutoBusy=true;
   try{
