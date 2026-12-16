@@ -363,10 +363,7 @@ function setWallpaperCredit(image) {
 // Unsplash's free API allowance is hourly, not a balance that decreases over days.
 function showUnsplashRate() {
   const node=el('unsplashRemaining');
-  if(!unsplashRate || !Number.isFinite(unsplashRate.remaining)){
-    node.hidden=true;
-    return;
-  }
+  if(!unsplashRate){node.hidden=true;return;}
   node.hidden=false;
   const limit=Number.isFinite(unsplashRate.limit)?unsplashRate.limit:'?';
   const checkedAt=Number(unsplashRate.checkedAt);
@@ -375,8 +372,9 @@ function showUnsplashRate() {
     ?new Date(checkedAt).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})
     :'время неизвестно';
   const stale=knownTime && Date.now()-checkedAt>=60*60*1000;
-  node.textContent='Unsplash: '+unsplashRate.remaining+' из '+limit+
-    ' запросов/час · проверено '+checkedLabel+(stale?' (устарело)':'');
+  node.textContent=Number.isFinite(unsplashRate.remaining)
+    ?'Unsplash: '+unsplashRate.remaining+' из '+limit+' запросов/час · проверено '+checkedLabel+(stale?' (устарело)':'')
+    :'Unsplash: остаток запросов не сообщён API · проверено '+checkedLabel;
 }
 function unsplashDay(value) {
   const date=value===undefined?new Date():new Date(value);
@@ -426,17 +424,15 @@ async function fetchUnsplashPhoto(key) {
   });
   const remainingHeader=response.headers.get('x-ratelimit-remaining');
   const limitHeader=response.headers.get('x-ratelimit-limit');
-  if(remainingHeader!==null && remainingHeader.trim()!==''){
-    const remaining=Number(remainingHeader),limit=Number(limitHeader);
-    if(Number.isFinite(remaining)){
-      unsplashRate={
-        remaining,limit:limitHeader!==null&&Number.isFinite(limit)?limit:null,
-        checkedAt:Date.now()
-      };
-      showUnsplashRate();
-      await chrome.storage.local.set({unsplashRate}).catch(()=>{});
-    }
-  }
+  const remaining=remainingHeader!==null&&remainingHeader.trim()!==''?Number(remainingHeader):null;
+  const limit=limitHeader!==null&&limitHeader.trim()!==''?Number(limitHeader):null;
+  unsplashRate={
+    remaining:remaining!==null&&Number.isFinite(remaining)?remaining:null,
+    limit:limit!==null&&Number.isFinite(limit)?limit:null,
+    checkedAt:Date.now()
+  };
+  showUnsplashRate();
+  await chrome.storage.local.set({unsplashRate}).catch(()=>{});
   if(response.status===429)throw Error('Часовой лимит запросов исчерпан');
   if(response.status===401||response.status===403)throw Error('Ключ недействителен или доступ ограничен');
   if(!response.ok)throw Error('Unsplash вернул HTTP '+response.status);
