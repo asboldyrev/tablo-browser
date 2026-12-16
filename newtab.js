@@ -168,6 +168,12 @@ let unsplashRate=null;
 let unsplashWallpaper=null;
 let unsplashRequestSerial=0;
 let unsplashInputTimer=null;
+const UNSPLASH_HISTORY_DAYS=30;
+const UNSPLASH_HISTORY_MS=UNSPLASH_HISTORY_DAYS*24*60*60*1000;
+const UNSPLASH_AUTO_RETRY_MS=15*60*1000;
+const UNSPLASH_MAX_PHOTO_ATTEMPTS=5;
+let unsplashHistory=[];
+let unsplashAutoBusy=false;
 const SETTINGS_SECTION_IDS={widgets:'settingsWidgets',appearance:'settingsAppearance',management:'settingsManagement'};
 let selectedSettingsSection='widgets';
 function showSettingsSection(section,{persist=false,focus=false}={}){
@@ -354,30 +360,91 @@ function setWallpaperCredit(image) {
   if(!credit.hasAttribute('href') && image.url?.startsWith('https://www.bing.com/'))credit.href=image.url;
   credit.title='Открыть изображение Bing';
 }
+// Unsplash's free API allowance is hourly, not a balance that decreases over days.
 function showUnsplashRate() {
   const node=el('unsplashRemaining');
-  if(!unsplashRate || !Number.isFinite(unsplashRate.remaining)){node.hidden=true;return;}
+  if(!unsplashRate || !Number.isFinite(unsplashRate.remaining)){
+    node.hidden=true;
+    return;
+  }
   node.hidden=false;
-  node.textContent='Осталось запросов к Unsplash: '+unsplashRate.remaining+(Number.isFinite(unsplashRate.limit)?' из '+unsplashRate.limit:'');
+  const limit=Number.isFinite(unsplashRate.limit)?unsplashRate.limit:'?';
+  const checkedAt=Number(unsplashRate.checkedAt);
+  const knownTime=Number.isFinite(checkedAt) && checkedAt>0;
+  const checkedLabel=knownTime
+    ?new Date(checkedAt).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})
+    :'время неизвестно';
+  const stale=knownTime && Date.now()-checkedAt>=60*60*1000;
+  node.textContent='Unsplash: '+unsplashRate.remaining+' из '+limit+
+    ' запросов/час · проверено '+checkedLabel+(stale?' (устарело)':'');
+}
+function unsplashDay(value) {
+  const date=value===undefined?new Date():new Date(value);
+  if(!Number.isFinite(date.getTime()))return '';
+  const pad=value=>String(value).padStart(2,'0');
+  return date.getFullYear()+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate());
+}
+function unsplashIdentity(image) {
+  const id=typeof image?.id==='string'?image.id.trim():'';
+  let urlPath='';
+  try {
+    const url=new URL(image?.url||'');
+    if(url.protocol==='https:' && url.hostname==='images.unsplash.com')urlPath=url.pathname;
+  }catch{}
+  // Stored history entries already contain a URL path.
+  if(!urlPath && typeof image?.urlPath==='string')urlPath=image.urlPath;
+  return {id,urlPath};
+}
+function cleanUnsplashHistory(saved,currentlyDisplayed,now=Date.now()) {
+  const entries=Array.isArray(saved)?saved.slice():[];
+  if(currentlyDisplayed?.url){
+    const time=Date.parse(currentlyDisplayed.date||'');
+    entries.push({...unsplashIdentity(currentlyDisplayed),shownAt:Number.isFinite(time)?time:now});
+  }
+  const cutoff=now-UNSPLASH_HISTORY_MS;
+  const result=[];
+  for(const entry of entries){
+    const shownAt=Number(entry?.shownAt);
+    if(!Number.isFinite(shownAt)||shownAt<cutoff||shownAt>now+300000)continue;
+    const {id,urlPath}=unsplashIdentity(entry);
+    if(!id&&!urlPath)continue;
+    result.push({id,urlPath,shownAt});
+  }
+  return result;
+}
+function unsplashRecentlyShown(candidate,history) {
+  const {id,urlPath}=unsplashIdentity(candidate);
+  return history.some(old=>(id&&old.id===id)||(urlPath&&old.urlPath===urlPath));
 }
 async function fetchUnsplashPhoto(key) {
   const response=await fetch('https://api.unsplash.com/photos/random?orientation=landscape&content_filter=high',{
-    headers:{Authorization:'Client-ID '+key, 'Accept-Version':'v1'},
-    credentials:'omit'
+    headers:{Authorization:'Client-ID '+key,'Accept-Version':'v1'},
+    credentials:'omit',
+    cache:'no-store'
   });
-  const remaining=Number(response.headers.get('x-ratelimit-remaining'));
-  const limit=Number(response.headers.get('x-ratelimit-limit'));
-  if(response.headers.has('x-ratelimit-remaining')){
-    unsplashRate={remaining:Number.isFinite(remaining)?remaining:null,limit:Number.isFinite(limit)?limit:null};
-    showUnsplashRate();
+  const remainingHeader=response.headers.get('x-ratelimit-remaining');
+  const limitHeader=response.headers.get('x-ratelimit-limit');
+  if(remainingHeader!==null && remainingHeader.trim()!==''){
+    const remaining=Number(remainingHeader),limit=Number(limitHeader);
+    if(Number.isFinite(remaining)){
+      unsplashRate={
+        remaining,limit:limitHeader!==null&&Number.isFinite(limit)?limit:null,
+        checkedAt:Date.now()
+      };
+      showUnsplashRate();
+      await chrome.storage.local.set({unsplashRate}).catch(()=>{});
+    }
   }
-  if(response.status===401 || response.status===403)throw Error('Ключ недействителен или лимит запросов исчерпан');
+  if(response.status===429)throw Error('Часовой лимит запросов исчерпан');
+  if(response.status===401||response.status===403)throw Error('Ключ недействителен или доступ ограничен');
   if(!response.ok)throw Error('Unsplash вернул HTTP '+response.status);
   const photo=await response.json();
   const url=photo.urls?.regular;
   if(!url || new URL(url).hostname!=='images.unsplash.com')throw Error('Unsplash не вернул фотографию');
-  if(!addUnsplashUtm(photo.links?.html) || !addUnsplashUtm(photo.user?.links?.html))throw Error('Нет данных для авторства фотографии');
+  if(!addUnsplashUtm(photo.links?.html)||!addUnsplashUtm(photo.user?.links?.html))
+    throw Error('Нет данных для авторства фотографии');
   return {
+    id:typeof photo.id==='string'?photo.id:'',
     source:'unsplash',url,
     photoLink:photo.links.html,
     author:photo.user?.name||'Unsplash',
@@ -385,31 +452,97 @@ async function fetchUnsplashPhoto(key) {
     date:new Date().toISOString()
   };
 }
-async function activateUnsplash(key) {
+// One manual refresh or one daily refresh may use a few API requests to avoid
+// photos displayed during the last 30 days. Rejected candidates are never saved.
+async function activateUnsplash(key,{automatic=false}={}) {
+  if(automatic && (settings.background!=='unsplash'||pendingBackground))return false;
   const serial=++unsplashRequestSerial;
-  const button=el('unsplashVerifyBtn');
-  button.disabled=true;
-  el('unsplashStatus').textContent='Проверяю ключ и загружаю фотографию…';
+  const button=el('unsplashVerifyBtn'),refreshButton=el('unsplashRefreshBtn');
+  button.disabled=true;refreshButton.disabled=true;
+  el('unsplashStatus').textContent=automatic
+    ?'Обновляю сегодняшнюю фотографию…'
+    :'Проверяю ключ и подбираю новую фотографию…';
   try {
-    const next=await fetchUnsplashPhoto(key);
-    await preloadWallpaper(next.url);
-    if(serial!==unsplashRequestSerial || (pendingBackground!=='unsplash'&&settings.background!=='unsplash'))return;
-    unsplashKey=key;
-    unsplashWallpaper=next;
-    await chrome.storage.local.set({unsplashAccessKey:key,unsplashWallpaper:next,unsplashRate});
-    settings.background='unsplash';
-    pendingBackground=null;
-    await chrome.storage.local.set({tabloSettings:settings});
-    displayWallpaper(next);
-    applySettings();
+    const stored=await chrome.storage.local.get({unsplashHistory:[],unsplashWallpaper:null});
+    const previouslyShown=stored.unsplashWallpaper?.source==='unsplash'
+      ?stored.unsplashWallpaper:unsplashWallpaper;
+    const history=cleanUnsplashHistory(stored.unsplashHistory,previouslyShown);
+    let next=null;
+    for(let i=0;i<UNSPLASH_MAX_PHOTO_ATTEMPTS;i++){
+      if(serial!==unsplashRequestSerial ||
+        (pendingBackground!=='unsplash'&&settings.background!=='unsplash'))return false;
+      if(unsplashRate && Number.isFinite(unsplashRate.remaining)&&unsplashRate.remaining<=0)
+        throw Error('Закончился часовой лимит Unsplash');
+      const candidate=await fetchUnsplashPhoto(key);
+      if(unsplashRecentlyShown(candidate,history))continue;
+      try{await preloadWallpaper(candidate.url);}
+      catch(error){
+        if(i===UNSPLASH_MAX_PHOTO_ATTEMPTS-1)throw error;
+        continue;
+      }
+      next=candidate;
+      break;
+    }
+    if(!next)throw Error('Новые фото без повторов не найдены за '+UNSPLASH_MAX_PHOTO_ATTEMPTS+' попыток. Старый фон сохранён.');
+    if(serial!==unsplashRequestSerial ||
+      (pendingBackground!=='unsplash'&&settings.background!=='unsplash'))return false;
+    const shownAt=Date.now();
+    next.date=new Date(shownAt).toISOString();
+    const updatedHistory=cleanUnsplashHistory(
+      [...history,{...unsplashIdentity(next),shownAt}],null,shownAt
+    );
+    // Commit once, only after image decoding and duplicate checks succeed.
+    const committedSettings={...settings,background:'unsplash'};
+    await chrome.storage.local.set({
+      unsplashAccessKey:key,unsplashWallpaper:next,
+      unsplashHistory:updatedHistory,unsplashRate,tabloSettings:committedSettings
+    });
+    unsplashKey=key;unsplashWallpaper=next;unsplashHistory=updatedHistory;
+    settings.background='unsplash';pendingBackground=null;
+    displayWallpaper(next);applySettings();
     el('unsplashKeyInput').value='';
     el('unsplashKeyInput').placeholder='Ключ сохранён';
-    el('unsplashStatus').textContent='Unsplash подключён. Следующее фото — по кнопке.';
-  }catch(error) {
-    if(serial===unsplashRequestSerial)el('unsplashStatus').textContent='Не удалось подключить Unsplash: '+error.message;
-  }finally {
-    if(serial===unsplashRequestSerial)button.disabled=false;
+    el('unsplashStatus').textContent=automatic
+      ?'Фотография на сегодня обновлена.'
+      :'Фото обновлено. Далее автоматически раз в день или по кнопке.';
+    return true;
+  }catch(error){
+    if(serial===unsplashRequestSerial)
+      el('unsplashStatus').textContent='Не удалось обновить Unsplash: '+error.message;
+    return false;
+  }finally{
+    if(serial===unsplashRequestSerial){button.disabled=false;refreshButton.disabled=false;}
   }
+}
+// Run on new tab startup, when an existing tab becomes visible, and periodically.
+// Compare local calendar days, not UTC midnight. Keep the existing photo until
+// the next one has loaded; throttle automatic retry after connection failures.
+async function refreshUnsplashDaily() {
+  if(unsplashAutoBusy||!unsplashKey||pendingBackground||settings.background!=='unsplash')
+    return;
+  if(unsplashDay(unsplashWallpaper?.date)===unsplashDay())return;
+  unsplashAutoBusy=true;
+  try{
+    const data=await chrome.storage.local.get({unsplashLastAttemptAt:0,unsplashWallpaper:null});
+    if(settings.background!=='unsplash'||pendingBackground)return;
+    const other=data.unsplashWallpaper;
+    if(other?.source==='unsplash' && unsplashDay(other.date)===unsplashDay()){
+      // Another new tab may already have updated the wallpaper.
+      if(other.url!==unsplashWallpaper?.url){
+        await preloadWallpaper(other.url);
+        if(settings.background==='unsplash'){
+          unsplashWallpaper=other;displayWallpaper(other);
+        }
+      }
+      return;
+    }
+    const lastAttempt=Number(data.unsplashLastAttemptAt)||0;
+    if(Date.now()-lastAttempt<UNSPLASH_AUTO_RETRY_MS)return;
+    await chrome.storage.local.set({unsplashLastAttemptAt:Date.now()});
+    await activateUnsplash(unsplashKey,{automatic:true});
+  }catch(error){
+    el('unsplashStatus').textContent='Не удалось обновить фон: '+error.message;
+  }finally{unsplashAutoBusy=false;}
 }
 function discardPendingBackground(){
   const wasPending=Boolean(pendingBackground);
